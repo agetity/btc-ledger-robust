@@ -97,6 +97,27 @@ class Bot:
     def _held(self, asset):
         return self.qty.get(asset, 0.0) > 1e-15
 
+    def _expire_pending(self, step):
+        """Drop orders whose one-step fill window has certainly passed.
+
+        The harness fills an order only at the next step's open for that
+        asset and discards it otherwise. So once any asset's candle shows
+        a step beyond pend step + 1, that order was rejected even if its
+        own asset has not reappeared yet; leaving it pending would keep
+        spending the buy cap and a position slot and block the
+        core/forced-trade paths. Cash and quantities were never touched
+        at decision time, so the only rollback is the buy count (a
+        rejected sell likewise sets no cooldown and keeps the position),
+        mirroring the gap case in _apply_pending. Orders decided at step
+        or step - 1 are untouched: their asset may still arrive later in
+        the fill step.
+        """
+        for asset, pend in list(self.pending.items()):
+            if step > pend["step"] + 1:
+                del self.pending[asset]
+                if pend["side"] == "buy":
+                    self.buys -= 1  # rejected buy does not spend the cap
+
     def _apply_pending(self, asset, step, open_px):
         """Settle the order decided last step for this asset.
 
@@ -133,6 +154,7 @@ class Bot:
             return HOLD  # duplicate/stale line; stay in lockstep
         self.last_t[asset] = t
 
+        self._expire_pending(step)
         self._apply_pending(asset, step, open_px)
         self.latest[asset] = close_px
 
